@@ -1,0 +1,14 @@
+# Image matching (template search on screenshots)
+opencv-python>=4.8.0
+# Arrays for OpenCV / mss screenshots
+numpy>=1.24.0
+# Fast screen capture (multi-monitor virtual desktop)
+mss>=9.0.0
+# Mouse move / click at screen coordinates
+pyautogui>=0.9.54
+# Optional: USE_LEAGUE_WINDOW — find League/Riot window rectangle
+PyGetWindow>=0.0.9
+
+# Optional OCR fallback (not used by default; needs Tesseract installed)
+# pytesseract>=0.3.10
+# Pillow>=10.0.0

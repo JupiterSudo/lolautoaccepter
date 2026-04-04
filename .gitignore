@@ -1,0 +1,39 @@
+# Virtual environments (machine-specific; reinstall with pip)
+venv/
+lolacceptorVenv/
+
+# Template snapshot (remove this line if you want image.png in the repo)
+image.png
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Packaging / tooling
+*.egg-info/
+.eggs/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Env / secrets
+.env
+.env.local
+*.local
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Coverage / test
+.coverage
+htmlcov/
+.tox/
