@@ -10,6 +10,7 @@
 
 2. When the queue pops, **screenshot the Accept button** (e.g. Win+Shift+S) and save it as `image.png` in this folder.
 
-3. Run `launch.bat` or `python lol_auto_accept.py`.
+sends a notification via mqtt to home assistant to notify user
 
-Use at your own risk with Riot’s terms.
+
+3. Run `launch.bat` or `python lol_auto_accept.py`.
