@@ -13,6 +13,7 @@ Terms of Service: Automating the client may violate Riot's ToS. Use at your own 
 
 from __future__ import annotations
 
+import random
 import sys
 import time
 from collections.abc import Callable
@@ -25,6 +26,9 @@ import numpy as np
 import pyautogui
 import os
 from dotenv import load_dotenv
+
+# mss >= 10 renamed the class to MSS (mss.mss is deprecated); keep older versions working.
+_MSS = getattr(mss, "MSS", None) or mss.mss
 
 class MatchHit(NamedTuple):
     """Template match in capture coordinates (pixels relative to grabbed frame)."""
@@ -68,10 +72,21 @@ DETECTOR = "hybrid"
 THRESHOLD = 0.7
 
 POLL_INTERVAL = 0.5
+# Each wait = POLL_INTERVAL + random extra from 0 to POLL_JITTER, in POLL_JITTER_STEP increments.
+POLL_JITTER = 1.0
+POLL_JITTER_STEP = 0.05
 USE_LEAGUE_WINDOW = False
 REGION: dict[str, int] | None = None
 DRY_RUN = False
 CLICK_COOLDOWN = 4.0
+# After an Accept click, close the script once this many seconds pass with no further click.
+# Each new click resets the timer, so a re-pop (someone else declined) still gets accepted.
+# 0 = never close.
+EXIT_AFTER_LAST_ACCEPT = 300
+
+# Home Assistant notification over MQTT when the Accept button is found.
+# True = send it (needs MQTT_USERNAME / MQTT_PASSWORD in .env); False = skip it.
+USE_MQTT = True
 
 # Template match cost grows with pixels. Huge virtual desktops need a cap.
 # 0 = full resolution (accurate but can be very slow).
@@ -99,6 +114,12 @@ pyautogui.FAILSAFE = True
 pyautogui.PAUSE = 0.05
 
 
+def next_poll_interval() -> float:
+    """POLL_INTERVAL plus a random 0..POLL_JITTER extra, snapped to POLL_JITTER_STEP."""
+    steps = int(round(POLL_JITTER / POLL_JITTER_STEP)) if POLL_JITTER_STEP > 0 else 0
+    return round(POLL_INTERVAL + random.randint(0, steps) * POLL_JITTER_STEP, 4)
+
+
 def get_league_monitor_region() -> dict[str, int] | None:
     """Bounding box of a League/Riot client window, or None if pygetwindow is missing or no match."""
     try:
@@ -123,7 +144,7 @@ def get_league_monitor_region() -> dict[str, int] | None:
 
 def resolve_capture_mon(region: dict[str, int] | None) -> dict[str, int]:
     """MSS monitor dict: either the user region or virtual desktop (monitors[0])."""
-    with mss.mss() as screenshot:
+    with _MSS() as screenshot:
         if region is not None:
             return dict(region)
         return dict(screenshot.monitors[0])
@@ -133,7 +154,7 @@ def log_screen_setup(region: dict[str, int] | None) -> None:
     """Print MSS monitor list and the rectangle we will capture."""
     if not LOG_CAPTURE_GEOMETRY:
         return
-    with mss.mss() as screenshot:
+    with _MSS() as screenshot:
         print("mss monitors (index 0 = entire virtual desktop, all monitors combined):")
         for index, monitor in enumerate(screenshot.monitors):
             print(
@@ -149,7 +170,7 @@ def log_screen_setup(region: dict[str, int] | None) -> None:
 
 def grab_screen(region: dict[str, int] | None) -> tuple[np.ndarray, int, int]:
     """BGR frame, then top-left (x, y) in screen coordinates for click mapping."""
-    with mss.mss() as screenshot:
+    with _MSS() as screenshot:
         monitor = region if region is not None else screenshot.monitors[0]
         offset_x = monitor["left"]
         offset_y = monitor["top"]
@@ -196,6 +217,14 @@ def bgr_to_edges(bgr: np.ndarray) -> np.ndarray:
         return np.zeros((height, width), dtype=np.uint8)
 
 
+def _is_featureless(template_1ch: np.ndarray) -> bool:
+    """
+    True when the template has (almost) no variation, e.g. an empty Canny map after heavy downscaling.
+    TM_CCOEFF_NORMED is undefined there and OpenCV reports a bogus 1.0 against any flat screen area.
+    """
+    return float(template_1ch.std()) < 1.0
+
+
 def multiscale_match_raw(
     screen_bgr: np.ndarray,
     template_bgr: np.ndarray,
@@ -223,6 +252,8 @@ def multiscale_match_raw(
         except cv2.error:
             continue
         if template_1ch.shape[0] > screen_h or template_1ch.shape[1] > screen_w:
+            continue
+        if _is_featureless(template_1ch):
             continue
         try:
             match_map = cv2.matchTemplate(screen_1ch, template_1ch, cv2.TM_CCOEFF_NORMED)
@@ -260,6 +291,8 @@ def single_scale_match_raw(
     screen_h, screen_w = screen_1ch.shape[:2]
     th, tw = template_1ch.shape[:2]
     if th > screen_h or tw > screen_w:
+        return 0, 0, -1.0
+    if _is_featureless(template_1ch):
         return 0, 0, -1.0
     try:
         match_map = cv2.matchTemplate(screen_1ch, template_1ch, cv2.TM_CCOEFF_NORMED)
@@ -413,18 +446,37 @@ def run_detection(
         return None, best_score, detail
     return MatchHit(center_x=best_cx, center_y=best_cy, confidence=best_score), best_score, detail
 
-load_dotenv()
-user = os.environ["MQTT_USERNAME"]
-password = os.environ["MQTT_PASSWORD"]
-def notifyViaHA():
-    client = mqtt.Client()
+MQTT_HOST = "192.168.0.240"
+MQTT_PORT = 1883
+MQTT_TOPIC = "homeassistant/lol_auto_accept/state"
+
+load_dotenv(SCRIPT_DIR / ".env")
+user = os.environ.get("MQTT_USERNAME")
+password = os.environ.get("MQTT_PASSWORD")
+if USE_MQTT and not (user and password):
+    print(
+        f"MQTT disabled: MQTT_USERNAME / MQTT_PASSWORD not set (add them to {SCRIPT_DIR / '.env'}).",
+        file=sys.stderr,
+    )
+    USE_MQTT = False
+
+
+def notifyViaHA() -> None:
+    """Publish to Home Assistant; failures are logged, never fatal to the accept loop."""
+    if not USE_MQTT:
+        return
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     client.username_pw_set(user, password)
-    client.connect("192.168.0.240", 1883)
-    client.loop_start()
-    client.publish("homeassistant/lol_auto_accept/state", "activate")
-    time.sleep(0.2)  # let the publish leave the client
-    client.loop_stop()
-    client.disconnect()
+    try:
+        client.connect(MQTT_HOST, MQTT_PORT, keepalive=10)
+        client.loop_start()
+        client.publish(MQTT_TOPIC, "activate").wait_for_publish(timeout=2.0)
+    except Exception as exc:
+        print(f"MQTT notify failed ({MQTT_HOST}:{MQTT_PORT}): {exc}", file=sys.stderr)
+    finally:
+        # Always stop the network thread, even when connect/publish failed.
+        client.disconnect()
+        client.loop_stop()
 
 
 def main() -> int:
@@ -464,7 +516,7 @@ def main() -> int:
     else:
         print("Search area: mss.monitors[0] (full virtual desktop).")
     print(
-        f"threshold={THRESHOLD} interval={POLL_INTERVAL}s ORB={USE_ORB_FALLBACK} "
+        f"threshold={THRESHOLD} interval={POLL_INTERVAL}s+0-{POLL_JITTER}s (step {POLL_JITTER_STEP}s) ORB={USE_ORB_FALLBACK} MQTT={USE_MQTT} "
         f"| template={template_path}"
     )
 
@@ -473,7 +525,7 @@ def main() -> int:
         scales = tuple(sorted(set(TEMPLATE_SCALES + TEMPLATE_SCALES_WIDE)))
 
     last_click_time = 0.0
-
+    has_clicked = False
     try:
         while True:
             screen_bgr, screen_offset_x, screen_offset_y = grab_screen(capture_region)
@@ -484,17 +536,27 @@ def main() -> int:
             if DEBUG_LOG_EACH_LOOP:
                 print(f"[debug] best={best_score:.3f} (need {THRESHOLD}) — {debug_detail}")
             if hit:
-                notifyViaHA()
                 click_x = screen_offset_x + hit.center_x
                 click_y = screen_offset_y + hit.center_y
                 if now - last_click_time < CLICK_COOLDOWN:
-                    time.sleep(POLL_INTERVAL)
+                    time.sleep(next_poll_interval())
                     continue
                 print(f"Match conf={hit.confidence:.3f} -> click ({click_x}, {click_y}) [{debug_detail}]")
                 if not DRY_RUN:
                     pyautogui.click(click_x, click_y)
                 last_click_time = now
-            time.sleep(POLL_INTERVAL)
+                notifyViaHA()
+                has_clicked = True
+                if EXIT_AFTER_LAST_ACCEPT > 0:
+                    print(f"Accepted. Will close in {EXIT_AFTER_LAST_ACCEPT}s unless it pops again.")
+            elif (
+                has_clicked
+                and EXIT_AFTER_LAST_ACCEPT > 0
+                and now - last_click_time >= EXIT_AFTER_LAST_ACCEPT
+            ):
+                print(f"No pop-up for {EXIT_AFTER_LAST_ACCEPT}s since last accept. Exiting.")
+                return 0
+            time.sleep(next_poll_interval())
     except KeyboardInterrupt:
         print("\nStopped.")
         return 0

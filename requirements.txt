@@ -8,6 +8,10 @@ mss>=9.0.0
 pyautogui>=0.9.54
 # Optional: USE_LEAGUE_WINDOW — find League/Riot window rectangle
 PyGetWindow>=0.0.9
+# Home Assistant notification over MQTT
+paho-mqtt>=2.0
+# Loads MQTT_USERNAME / MQTT_PASSWORD from .env
+python-dotenv>=1.0
 
 # Optional OCR fallback (not used by default; needs Tesseract installed)
 # pytesseract>=0.3.10
