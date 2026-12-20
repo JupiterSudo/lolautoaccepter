@@ -13,6 +13,6 @@ paho-mqtt>=2.0
 # Loads MQTT_USERNAME / MQTT_PASSWORD from .env
 python-dotenv>=1.0
 
-# Optional OCR fallback (not used by default; needs Tesseract installed)
-# pytesseract>=0.3.10
-# Pillow>=10.0.0
+# Local OCR for ban assist (PaddleOCR PP-OCR models on ONNX Runtime, CPU)
+rapidocr>=3.10
+onnxruntime>=1.32

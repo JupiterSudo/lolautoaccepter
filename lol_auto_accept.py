@@ -13,6 +13,8 @@ Terms of Service: Automating the client may violate Riot's ToS. Use at your own 
 
 from __future__ import annotations
 
+__version__ = "1.9"
+
 import random
 import sys
 import time
@@ -83,6 +85,11 @@ CLICK_COOLDOWN = 4.0
 # Each new click resets the timer, so a re-pop (someone else declined) still gets accepted.
 # 0 = never close.
 EXIT_AFTER_LAST_ACCEPT = 300
+
+# After an accept, OCR champ select once the mouse is idle (see ban_assist.py for its settings).
+# Needs: pip install rapidocr onnxruntime. Tip: USE_LEAGUE_WINDOW = True makes OCR much faster
+# than reading the whole multi-monitor desktop.
+USE_BAN_ASSIST = True
 
 # Home Assistant notification over MQTT when the Accept button is found.
 # True = send it (needs MQTT_USERNAME / MQTT_PASSWORD in .env); False = skip it.
@@ -510,7 +517,7 @@ def main() -> int:
 
     log_screen_setup(capture_region)
 
-    print("Running. Corner failsafe on. Ctrl+C to exit.")
+    print(f"lol_auto_accept v{__version__}. Running. Corner failsafe on. Ctrl+C to exit.")
     if capture_region is not None:
         print(f"Search region: {capture_region}")
     else:
@@ -523,6 +530,15 @@ def main() -> int:
     scales: tuple[float, ...] = TEMPLATE_SCALES
     if USE_WIDE_TEMPLATE_SCALES:
         scales = tuple(sorted(set(TEMPLATE_SCALES + TEMPLATE_SCALES_WIDE)))
+
+    ban_assist = None
+    if USE_BAN_ASSIST:
+        from ban_assist import BanAssist
+
+        try:
+            ban_assist = BanAssist(grab=lambda: grab_screen(capture_region))
+        except OSError as exc:  # input hooks unavailable: run as a plain auto-accepter
+            print(f"Ban assist disabled: {exc}", file=sys.stderr)
 
     last_click_time = 0.0
     has_clicked = False
@@ -545,6 +561,8 @@ def main() -> int:
                 if not DRY_RUN:
                     pyautogui.click(click_x, click_y)
                 last_click_time = now
+                if ban_assist is not None:
+                    ban_assist.arm()
                 notifyViaHA()
                 has_clicked = True
                 if EXIT_AFTER_LAST_ACCEPT > 0:
@@ -553,6 +571,7 @@ def main() -> int:
                 has_clicked
                 and EXIT_AFTER_LAST_ACCEPT > 0
                 and now - last_click_time >= EXIT_AFTER_LAST_ACCEPT
+                and not (ban_assist is not None and ban_assist.active)
             ):
                 print(f"No pop-up for {EXIT_AFTER_LAST_ACCEPT}s since last accept. Exiting.")
                 return 0
@@ -560,6 +579,9 @@ def main() -> int:
     except KeyboardInterrupt:
         print("\nStopped.")
         return 0
+    finally:
+        if ban_assist is not None:
+            ban_assist.stop()
 
 
 if __name__ == "__main__":

@@ -37,3 +37,4 @@ Thumbs.db
 .coverage
 htmlcov/
 .tox/
+ocr_debug/
